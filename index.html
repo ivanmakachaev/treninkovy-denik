@@ -191,6 +191,8 @@
   }
   .btn:active { background: var(--blue); border-color: var(--blue); }
   .btn.wide { width: 100%; }
+  .btn.danger { color: var(--red); border-color: var(--red); background: transparent; }
+  .btn.danger:active { background: var(--red); border-color: var(--red); color: #fff; }
   .bwlist { margin-top: .5rem; font-size: .82rem; color: var(--ink2); }
   .bwlist div { display: flex; justify-content: space-between; padding: .22rem 0; border-bottom: 1px solid var(--line); }
   .bwlist .up { color: var(--green); }
@@ -368,6 +370,12 @@
         <textarea id="planImp" rows="4" placeholder="Sem vlož upravený plán a zmáčkni Import" style="margin-top:.6rem; font-size:.72rem"></textarea>
         <button class="btn wide" id="planImpBtn" style="margin-top:.4rem">Import plánu</button>
         <p class="hint" id="planMsg" style="margin-top:.4rem"></p>
+      </div>
+
+      <div class="sect">
+        <div class="fh">Začít znovu</div>
+        <p class="hint">Po pauze (nemoc, zranění) vrátí aktuální cyklus na týden 1 a smaže v něm všechny zapsané tréninky. Plán, ranní váha a ostatní cykly zůstanou.</p>
+        <button class="btn wide danger" id="restartCycle" style="margin-top:.5rem">Restart cyklu od týdne 1</button>
       </div>
     </div>
   </div>
@@ -1195,6 +1203,18 @@
     week = 1; day = Object.keys(DAYS)[0];
     msg.textContent = 'Plán naimportován.';
     save(); render();
+  };
+
+  // wipe the active cycle's logged sessions and go back to week 1 — the plan,
+  // bodyweight log and other cycles are left alone
+  $('#restartCycle').onclick = () => {
+    const cyc = data.cycles[data.activeCycle];
+    const n = Object.keys(cyc.entries).length;
+    if (!confirm('Smazat všech ' + n + ' zapsaných tréninků v cyklu „' + cyc.name + '“ a začít od týdne 1?\n\nNejde to vrátit — pro jistotu si nejdřív udělej Zálohu všeho (JSON).')) return;
+    cyc.entries = {};
+    week = 1; day = Object.keys(DAYS)[0];
+    save(); render();
+    window.scrollTo(0, 0);
   };
 
   load();
