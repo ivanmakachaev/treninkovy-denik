@@ -359,6 +359,15 @@
       </div>
 
       <div class="sect">
+        <div class="fh">Widget na iPhonu</div>
+        <p class="hint">Po každém uložení pošle deník aktuální týden (cviky, série, kila) do tajného GitHub gistu, odkud si ho načte widget Lift Day. Token zůstává jen v tomhle telefonu a do zálohy se nepřidává.</p>
+        <input class="binp" id="syncGist" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ID gistu" style="margin-top:.5rem">
+        <input class="binp" id="syncToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" style="margin-top:.4rem">
+        <button class="btn wide" id="syncSave" style="margin-top:.4rem">Uložit a odeslat</button>
+        <p class="hint" id="syncMsg" style="margin-top:.4rem"></p>
+      </div>
+
+      <div class="sect">
         <div class="fh">Plán a cykly</div>
         <select class="psel" id="cycleSel" style="margin-bottom:.5rem"></select>
         <div class="bwrow">
@@ -561,12 +570,124 @@
         localStorage.setItem(KEY, JSON.stringify(data));
         const s = $('#saved'); s.textContent = 'Uloženo';
         s.classList.add('show'); setTimeout(() => s.classList.remove('show'), 900);
+        scheduleSync();
       } catch (e) {
         const s = $('#saved'); s.textContent = 'Uložení selhalo';
         s.style.background = 'var(--red)'; s.style.color = '#fff';
         s.classList.add('show'); setTimeout(() => s.classList.remove('show'), 2500);
       }
     }, 450);
+  }
+
+  // ---- iPhone widget -------------------------------------------------
+  // After each save the app pushes a small read-only snapshot (the latest
+  // logged week + the next one: exercises, sets, kg) into a secret GitHub
+  // gist; the "Lift Day" widget reads it from there. The gist id and token
+  // live in their own localStorage key, so they never end up in a backup.
+  const SYNC_KEY = 'grappling-widget-sync';
+  const SYNC_FILE = 'denik-widget.json';
+  const REST_S = { prep: 60, main: 180, acc: 90, fin: 60, armor: 0 };
+  const WEEKDAY = { Ne: 0, Po: 1, 'Út': 2, St: 3, 'Čt': 4, 'Pá': 5, So: 6 };
+  let syncTimer = null, syncBusy = false;
+
+  function syncCfg() {
+    try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch (e) { return {}; }
+  }
+  function setSyncCfg(c) { localStorage.setItem(SYNC_KEY, JSON.stringify(c)); }
+
+  const hasData = (en) => !!en && (
+    (en.sets && Object.keys(en.sets).some(id => (en.sets[id] || []).some(s => s && (s.kg != null || s.r != null)))) ||
+    (en.armor && Object.keys(en.armor).some(k => en.armor[k])));
+
+  // one day of one week as the widget needs it: [code, name, kind, sets, reps, rpe, kg, kgLogged, setsDone, restSec]
+  function snapDay(wk, dk) {
+    const d = DAYS[dk], w = WEEKS[wk];
+    const en = entries()['w' + wk + '-' + dk];
+    const zone = (en && en.zone) || 'g';
+    const chk = (en && en.armor) || {};
+    const ex = [];
+    d.ex.forEach(x => {
+      let n, reps, rpe = null, done = 0, kg = null, kgLogged = false;
+      if (x.kind === 'prep') {
+        const m = String(x.fixed || '').match(/^\s*(\d+)\s*[×x]\s*(.+)$/);
+        n = m ? +m[1] : 1; reps = m ? m[2].trim() : String(x.fixed || '');
+        done = chk[x.id] ? n : 0;
+      } else if (x.kind === 'armor') {
+        n = 2; reps = 'krk · grip';
+        done = (chk.neck ? 1 : 0) + (chk.grip ? 1 : 0);
+      } else {
+        n = setCount(x, w, zone);
+        if (!n) return;   // dropped by today's readiness
+        reps = x.kind === 'main' ? (zone === 'r' ? '3' : String(w.mr)) : String(x.reps || '');
+        if (x.kind === 'main') rpe = zone === 'r' ? '6' : String(w.rpe);
+        const rows = ((en && en.sets && en.sets[x.id]) || []).filter(s => s && (s.kg != null || s.r != null));
+        done = Math.min(n, rows.filter(s => s.r != null).length);
+        const kgs = rows.map(s => s.kg).filter(v => v != null);
+        if (kgs.length) { kg = kgs[kgs.length - 1]; kgLogged = true; }
+        else kg = suggestKg(x, wk, dk);
+      }
+      ex.push([x.code, x.name, x.kind, n, reps, rpe, kg, kgLogged, done, REST_S[x.kind] || 0]);
+    });
+    return { k: dk, wd: WEEKDAY[d.short] ?? null, title: d.title, short: d.short, date: (en && hasData(en) && en.date) || null, ex };
+  }
+
+  // the week in progress = the highest week with anything logged; the widget
+  // moves on to the next one once a new calendar week starts after `last`
+  function widgetSnapshot() {
+    const es = entries();
+    let W = 0, last = null;
+    Object.keys(es).forEach(k => { if (hasData(es[k])) W = Math.max(W, +k.slice(1).split('-')[0]); });
+    Object.keys(es).forEach(k => {
+      const en = es[k];
+      if (+k.slice(1).split('-')[0] === W && hasData(en) && en.date && (!last || en.date > last)) last = en.date;
+    });
+    if (!W) W = 1;
+    const weeks = [W, W + 1].filter(wk => WEEKS[wk]).map(wk => ({
+      n: wk, blk: WEEKS[wk].blk, days: Object.keys(DAYS).map(dk => snapDay(wk, dk))
+    }));
+    return { v: 1, cycle: data.cycles[data.activeCycle].name, of: maxWeek(), last, weeks };
+  }
+
+  function scheduleSync(delay) {
+    const c = syncCfg();
+    if (!c.token || !c.gist) return;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => { syncTimer = null; pushWidget(false); }, delay == null ? 2500 : delay);
+  }
+
+  async function pushWidget(force) {
+    const c = syncCfg();
+    if (!c.token || !c.gist) return;
+    const body = JSON.stringify(widgetSnapshot());
+    if (!force && body === c.sent) return;
+    if (syncBusy) { scheduleSync(); return; }
+    syncBusy = true;
+    let err = null;
+    try {
+      const res = await fetch('https://api.github.com/gists/' + encodeURIComponent(c.gist), {
+        method: 'PATCH', keepalive: true,
+        headers: { 'Accept': 'application/vnd.github+json', 'Authorization': 'Bearer ' + c.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ files: { [SYNC_FILE]: { content: body } } })
+      });
+      if (!res.ok) err = res.status === 401 ? 'token neplatí' : res.status === 404 ? 'gist nenalezen nebo k němu token nemá přístup' : 'chyba ' + res.status;
+    } catch (e) { err = 'bez internetu, zkusím to při dalším uložení'; }
+    const c2 = syncCfg();
+    if (c2.gist === c.gist) {
+      if (err) c2.err = err; else { c2.sent = body; c2.at = Date.now(); delete c2.err; }
+      setSyncCfg(c2);
+    }
+    syncBusy = false;
+    renderSync();
+  }
+
+  function renderSync() {
+    const c = syncCfg(), m = $('#syncMsg');
+    $('#syncGist').value = c.gist || '';
+    $('#syncToken').placeholder = c.token ? 'Token je uložený — nový vlož jen při změně' : 'GitHub token (Gists: read & write)';
+    if (!c.gist || !c.token) m.textContent = 'Widget zatím není propojený.';
+    else if (c.err) m.textContent = 'Odeslání selhalo: ' + c.err + '.';
+    else if (c.at) m.textContent = 'Naposledy odesláno ' + new Date(c.at).toLocaleString('cs-CZ', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) + '.';
+    else m.textContent = 'Odesílám…';
   }
 
   // ---- how many sets, given week + readiness ------------------------
@@ -587,9 +708,10 @@
   }
 
   // ---- last time this exercise was logged ---------------------------
-  function previous(exId) {
-    for (let wk = week - 1; wk >= 1; wk--) {
-      const e = entries()['w' + wk + '-' + day];
+  // fromWeek/dy default to the screen's week and day; the widget snapshot passes its own
+  function previous(exId, fromWeek = week, dy = day) {
+    for (let wk = fromWeek - 1; wk >= 1; wk--) {
+      const e = entries()['w' + wk + '-' + dy];
       if (!e || !e.sets || !e.sets[exId]) continue;
       const rows = e.sets[exId].filter(s => s && (s.kg || s.r));
       if (rows.length) return { wk, rows, zone: e.zone || 'g' };
@@ -611,8 +733,8 @@
 
   // grey placeholder suggestion for the next session's weight — never auto-saved,
   // just what shows until the lifter types over it
-  function suggestKg(ex) {
-    const p = previous(ex.id);
+  function suggestKg(ex, fromWeek = week, dy = day) {
+    const p = previous(ex.id, fromWeek, dy);
     if (!p || !p.rows.length) return null;
     const kgs = p.rows.map(r => r.kg).filter(v => v != null);
     if (!kgs.length) return null;
@@ -1217,7 +1339,36 @@
     window.scrollTo(0, 0);
   };
 
+  // ---- widget sync settings -------------------------------------------
+  $('#syncSave').onclick = () => {
+    const raw = $('#syncGist').value.trim();
+    const m = raw.match(/[0-9a-f]{20,}/i);
+    const c = syncCfg();
+    if (!raw) {   // empty id = disconnect
+      localStorage.removeItem(SYNC_KEY);
+      $('#syncToken').value = '';
+      renderSync(); return;
+    }
+    if (!m) { $('#syncMsg').textContent = 'Tohle nevypadá jako ID gistu.'; return; }
+    const tok = $('#syncToken').value.trim();
+    const next = { gist: m[0], token: tok || c.token };
+    if (!next.token) { $('#syncMsg').textContent = 'Chybí token.'; return; }
+    setSyncCfg(next);   // new settings: forget what was sent before
+    $('#syncToken').value = '';
+    renderSync();
+    pushWidget(true);
+  };
+
+  // leaving the app (home button, app switcher) sends a pending change right away
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && syncTimer) {
+      clearTimeout(syncTimer); syncTimer = null; pushWidget(false);
+    }
+  });
+
   load();
+  renderSync();
+  scheduleSync(1500);
 })();
 </script>
 
