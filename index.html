@@ -537,7 +537,7 @@
     </div>
   </div>
 
-  <div class="saved" id="saved" role="status">Uloženo</div>
+  <div class="saved" id="saved" role="status"></div>
 
   <div class="modal-bg" id="wkModalBg" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="wkModalTitle">
@@ -697,14 +697,12 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       try {
-        localStorage.setItem(KEY, JSON.stringify(data));
-        const s = $('#saved'); s.textContent = 'Uloženo'; s.classList.remove('err');
-        s.classList.add('show'); setTimeout(() => s.classList.remove('show'), 900);
+        localStorage.setItem(KEY, JSON.stringify(data));   // saved: no message, only a failure shows
         scheduleSync();
       } catch (e) {
         const s = $('#saved'); s.textContent = 'Uložení selhalo';
         s.classList.add('err');
-        s.classList.add('show'); setTimeout(() => s.classList.remove('show'), 2500);
+        s.classList.add('show'); setTimeout(() => s.classList.remove('show'), 4000);
       }
     }, 450);
   }
@@ -866,7 +864,7 @@
       if (applied) {
         if (lastHere) { week = lastHere.wk; day = lastHere.day; }   // show the session just logged on the widget
         save(); render();
-        setTimeout(() => {   // after save()'s own "Uloženo"
+        setTimeout(() => {   // once the sets are saved
           const s = $('#saved');
           s.textContent = 'Z widgetu: ' + applied + (applied === 1 ? ' záznam' : applied <= 4 ? ' záznamy' : ' záznamů');
           s.classList.remove('err'); s.classList.add('show');
