@@ -490,7 +490,7 @@
 
       <div class="sect">
         <div class="fh">Widget na iPhonu</div>
-        <p class="hint">Po každém uložení pošle deník aktuální týden (cviky, série, kila) do tajného GitHub gistu, odkud si ho načte widget Lift Day. Token zůstává jen v tomhle telefonu a do zálohy se nepřidává.</p>
+        <p class="hint">Po každém uložení pošle deník aktuální týden (cviky, série, kila) do tajného GitHub gistu, odkud si ho načte widget Lift Day. Série odškrtnuté ve widgetu si deník načte, když ho otevřeš. Token zůstává jen v tomhle telefonu a do zálohy se nepřidává.</p>
         <input class="binp" id="syncGist" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ID gistu" aria-label="ID gistu" style="margin-top:12px">
         <input class="binp" id="syncToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="GitHub token" style="margin-top:8px">
         <button class="btn wide" id="syncSave" style="margin-top:8px">Uložit a odeslat</button>
@@ -729,7 +729,7 @@
     (en.sets && Object.keys(en.sets).some(id => (en.sets[id] || []).some(s => s && (s.kg != null || s.r != null)))) ||
     (en.armor && Object.keys(en.armor).some(k => en.armor[k])));
 
-  // one day of one week as the widget needs it: [code, name, kind, sets, reps, rpe, kg, kgLogged, setsDone, restSec]
+  // one day of one week as the widget needs it: [code, name, kind, sets, reps, rpe, kg, kgLogged, setsDone, restSec, id]
   function snapDay(wk, dk) {
     const d = DAYS[dk], w = WEEKS[wk];
     const en = entries()['w' + wk + '-' + dk];
@@ -756,7 +756,7 @@
         if (kgs.length) { kg = kgs[kgs.length - 1]; kgLogged = true; }
         else kg = suggestKg(x, wk, dk);
       }
-      ex.push([x.code, x.name, x.kind, n, reps, rpe, kg, kgLogged, done, REST_S[x.kind] || 0]);
+      ex.push([x.code, x.name, x.kind, n, reps, rpe, kg, kgLogged, done, REST_S[x.kind] || 0, x.id]);
     });
     return { k: dk, wd: WEEKDAY[d.short] ?? null, title: d.title, short: d.short, date: (en && hasData(en) && en.date) || null, ex };
   }
@@ -775,7 +775,7 @@
     const weeks = [W, W + 1].filter(wk => WEEKS[wk]).map(wk => ({
       n: wk, blk: WEEKS[wk].blk, days: Object.keys(DAYS).map(dk => snapDay(wk, dk))
     }));
-    return { v: 1, cycle: data.cycles[data.activeCycle].name, of: maxWeek(), last, weeks };
+    return { v: 1, cid: data.activeCycle, cycle: data.cycles[data.activeCycle].name, of: maxWeek(), last, weeks };
   }
 
   function scheduleSync(delay) {
@@ -808,6 +808,73 @@
     }
     syncBusy = false;
     renderSync();
+  }
+
+  // ---- sets logged on the widget --------------------------------------
+  // The widget posts each ticked set to a small Cloudflare Worker, which appends it to
+  // LOG_FILE in the same gist: {n, events: [{n, id, op, cid, wk, day, ex, i, kg, r | done, of}]}.
+  // Here they are read when the app opens or comes back to the screen, and written into the
+  // log like a set typed by hand. `seen` (the last event number applied) lives in SYNC_KEY,
+  // so each event is applied once; a later change made here is not undone by it.
+  const LOG_FILE = 'denik-widget-log.json';
+  let pullBusy = false;
+
+  function applyWidgetEvent(e) {
+    const cyc = data.cycles[e.cid];
+    if (!cyc || !cyc.plan.weeks[e.wk] || !cyc.plan.days[e.day]) return false;
+    const x = cyc.plan.days[e.day].ex.find(y => y.id === e.ex);
+    if (!x) return false;
+    const k = 'w' + e.wk + '-' + e.day;
+    const en = cyc.entries[k] || (cyc.entries[k] = { sets: {}, zone: 'g', note: '', armor: {} });
+    if (e.op === 'chk') {
+      if (!en.armor) en.armor = {};
+      if (x.kind === 'prep') en.armor[x.id] = e.done >= e.of;
+      else if (x.kind === 'armor') { en.armor.neck = e.done >= 1; en.armor.grip = e.done >= 2; }
+      else return false;
+    } else if (e.op === 'set' || e.op === 'clear') {
+      if (x.kind === 'prep' || x.kind === 'armor' || !(e.i >= 0 && e.i < 12)) return false;
+      if (!en.sets) en.sets = {};
+      const arr = en.sets[x.id] || (en.sets[x.id] = []);
+      while (arr.length <= e.i) arr.push({});
+      arr[e.i] = e.op === 'set' ? { kg: e.kg ?? null, r: e.r ?? null } : { kg: null, r: null };
+    } else return false;
+    en.date = en.date || e.date || today();
+    return true;
+  }
+
+  async function pullWidgetLog() {
+    const c = syncCfg();
+    if (!c.token || !c.gist || pullBusy) return;
+    pullBusy = true;
+    try {
+      const res = await fetch('https://api.github.com/gists/' + encodeURIComponent(c.gist), {
+        cache: 'no-store', headers: { 'Accept': 'application/vnd.github+json', 'Authorization': 'Bearer ' + c.token }
+      });
+      if (!res.ok) return;
+      const f = ((await res.json()).files || {})[LOG_FILE];
+      if (!f) return;
+      const log = JSON.parse(f.truncated ? await (await fetch(f.raw_url, { cache: 'no-store' })).text() : f.content);
+      const c2 = syncCfg();
+      if (c2.gist !== c.gist) return;
+      const top = +log.n || 0;
+      const seen = (c2.seen || 0) > top ? 0 : (c2.seen || 0);   // the file was started again
+      const fresh = (Array.isArray(log.events) ? log.events : []).filter(e => e && e.n > seen).sort((a, b) => a.n - b.n);
+      let applied = 0, lastHere = null;
+      fresh.forEach(e => { if (applyWidgetEvent(e)) { applied++; if (e.cid === data.activeCycle) lastHere = e; } });
+      c2.seen = fresh.length ? fresh[fresh.length - 1].n : seen;
+      setSyncCfg(c2);
+      if (applied) {
+        if (lastHere) { week = lastHere.wk; day = lastHere.day; }   // show the session just logged on the widget
+        save(); render();
+        setTimeout(() => {   // after save()'s own "Uloženo"
+          const s = $('#saved');
+          s.textContent = 'Z widgetu: ' + applied + (applied === 1 ? ' záznam' : applied <= 4 ? ' záznamy' : ' záznamů');
+          s.classList.remove('err'); s.classList.add('show');
+          setTimeout(() => s.classList.remove('show'), 2200);
+        }, 1000);
+      }
+    } catch (e) { /* offline or a broken file: try again next time */ }
+    finally { pullBusy = false; }
   }
 
   function renderSync() {
@@ -1602,10 +1669,12 @@
     $('#syncToken').value = '';
     renderSync();
     pushWidget(true);
+    pullWidgetLog();
   };
 
   // leaving the app (home button, app switcher) sends a pending change right away
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') pullWidgetLog();
     if (document.visibilityState === 'hidden' && syncTimer) {
       clearTimeout(syncTimer); syncTimer = null; pushWidget(false);
     }
@@ -1614,6 +1683,7 @@
   load();
   renderSync();
   scheduleSync(1500);
+  pullWidgetLog();
 })();
 </script>
 
