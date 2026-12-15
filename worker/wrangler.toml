@@ -1,0 +1,7 @@
+# Deploy: npx wrangler deploy --var GIST_ID:<gist id>   (the gist id stays out of this public repo)
+# Token:  npx wrangler secret put GH_TOKEN               (typed in by the owner, never stored here)
+name = "denik-log"
+main = "denik-log.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+keep_vars = true

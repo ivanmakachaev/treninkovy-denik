@@ -10,7 +10,7 @@ proměnná, ve widgetu není.
 1. Na <https://dash.cloudflare.com/sign-up> si založ účet (zdarma). Při prvním otevření
    Workers si zvolíš subdoménu `<něco>.workers.dev`.
 2. **Workers & Pages → Create → Create Worker** (šablona „Hello World“), pojmenuj ho
-   **`denik-log`** a dej **Deploy**.
+   **`denik-log`** (tvůj se jmenuje `zvedaciaplikace`, to je jedno) a dej **Deploy**.
 3. **Edit code**: smaž ukázkový kód, vlož celý obsah `denik-log.js` a dej **Deploy**.
 4. Na GitHubu vytvoř token: **Settings → Developer settings → Fine-grained tokens → Generate
    new token**, Account permissions → **Gists: Read and write**. (Můžeš použít i ten, co máš
